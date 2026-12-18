@@ -26,4 +26,8 @@ namespace bk::app::surface
         L"Local\\BkAudioStop";
     inline constexpr wchar_t VisualReady[] =
         L"Local\\BkAudioReady";
+    inline constexpr wchar_t WindowStop[] =
+        L"Local\\BkAudioWindowStop";
+    inline constexpr wchar_t WindowReady[] =
+        L"Local\\BkAudioWindowReady";
 }

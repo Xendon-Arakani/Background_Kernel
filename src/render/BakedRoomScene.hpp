@@ -22,7 +22,6 @@ namespace bk::render
         void PrepareLighting(ID3D12GraphicsCommandList* commands);
         void DrawScene(ID3D12GraphicsCommandList* commands);
         const scene::Light& Source() const { return physicalLight_; }
-        static void ValidateShaders();
     private:
         void Bind(ID3D12GraphicsCommandList* commands,bool compute);
         Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;

@@ -8,6 +8,55 @@ namespace bk::stroke
 {
     inline constexpr wchar_t SettingsPath[]=
         L"Software\\BackgroundKernel\\WallStroke";
+    inline constexpr wchar_t OpacityResponseKey[]=L"OpacityResponse";
+
+    struct OpacityResponse
+    {
+        double lowDbfs{-60.0};
+        double highDbfs{};
+        double exponent{1.0};
+    };
+
+    static_assert(sizeof(OpacityResponse)==3*sizeof(double));
+
+    inline bool ValidOpacityResponse(const OpacityResponse& value) noexcept
+    {
+        const double span=value.highDbfs-value.lowDbfs;
+        return std::isfinite(span) && span>0.0 &&
+            std::isfinite(value.exponent) && value.exponent>0.0;
+    }
+
+    inline OpacityResponse LoadOpacityResponse(const double previousHighDbfs)
+    {
+        OpacityResponse saved{};
+        DWORD bytes=sizeof(saved);
+        if(RegGetValueW(HKEY_CURRENT_USER,SettingsPath,OpacityResponseKey,
+            RRF_RT_REG_BINARY,nullptr,&saved,&bytes)==ERROR_SUCCESS &&
+            bytes==sizeof(saved) && ValidOpacityResponse(saved)) return saved;
+
+        OpacityResponse value{};
+        double previousLowDbfs{};
+        bytes=sizeof(previousLowDbfs);
+        if(RegGetValueW(HKEY_CURRENT_USER,SettingsPath,L"OpacityLowDbfs",
+            RRF_RT_REG_BINARY,nullptr,&previousLowDbfs,&bytes)==ERROR_SUCCESS &&
+            bytes==sizeof(previousLowDbfs) && std::isfinite(previousLowDbfs) &&
+            previousLowDbfs<0.0) value.lowDbfs=previousLowDbfs;
+        const OpacityResponse migrated{value.lowDbfs,previousHighDbfs,value.exponent};
+        return ValidOpacityResponse(migrated)?migrated:value;
+    }
+
+    inline LSTATUS StoreOpacityResponse(const OpacityResponse& value)
+    {
+        if(!ValidOpacityResponse(value)) return ERROR_INVALID_DATA;
+        HKEY key{};
+        const auto opened=RegCreateKeyExW(HKEY_CURRENT_USER,SettingsPath,0,nullptr,
+            REG_OPTION_NON_VOLATILE,KEY_SET_VALUE,nullptr,&key,nullptr);
+        if(opened!=ERROR_SUCCESS) return opened;
+        const auto result=RegSetValueExW(key,OpacityResponseKey,0,REG_BINARY,
+            reinterpret_cast<const BYTE*>(&value),sizeof(value));
+        RegCloseKey(key);
+        return result;
+    }
 
     struct SavedSettings
     {

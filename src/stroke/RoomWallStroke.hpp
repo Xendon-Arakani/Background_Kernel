@@ -49,12 +49,13 @@ namespace bk::stroke
 
     public:
         void Configure(const Settings& settings,const CastPoint& cast,
-            const visualizer::VerticalDbfsRange& dbRange)
+            const visualizer::VerticalDbfsRange& dbRange,const OpacityResponse& opacityResponse)
         {
             settings_=settings;
             compiled_=Compile(settings,Scale());
             MoveOrigin(cast);
             dbRange_=dbRange;
+            opacityResponse_=opacityResponse;
             const float spacing=std::min(DepthMm(),
                 static_cast<float>(scene::ScreenHeightMm))*Scale()/
                     scene::LightingSide;
@@ -125,11 +126,15 @@ namespace bk::stroke
             RenderTrail();
         }
 
-        View CurrentView()
+        View CurrentView(const double currentDbfs) const
         {
+            const auto [low,high,exponent]=opacityResponse_;
+            const double dbfs=std::isfinite(currentDbfs)?currentDbfs:low;
+            const double level=std::clamp((dbfs-low)/(high-low),0.0,1.0);
+            const float opacity=compiled_.opacity*static_cast<float>(std::pow(level,exponent));
             return {shapes_,ranges_,indices_,Scale(),
                 static_cast<float>(NetWidth()),static_cast<float>(NetHeight()),
-                tilePx_,compiled_.opacity,compiled_.paintEnabled,
+                tilePx_,opacity,compiled_.paintEnabled,
                 tileCols_,tileRows_,version_};
         }
 
@@ -592,6 +597,7 @@ namespace bk::stroke
         bool originSet_{};
         scene::Vec beamDirection_{0,0,1},curveDirection_{0,0,1};
         visualizer::VerticalDbfsRange dbRange_{};
+        OpacityResponse opacityResponse_{};
         std::deque<PaintHit> targets_;
         std::deque<TrailLine> segments_;
         std::deque<float> dbfs_;

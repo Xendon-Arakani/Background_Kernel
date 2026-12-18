@@ -8,6 +8,9 @@
 #include "tracking/OpenTrackPose.hpp"
 #include "tracking/HeadTrackState.hpp"
 #include "app/SceneSignals.hpp"
+#ifdef BK_WINDOW_APP
+#include "app/SceneSettingsPanel.hpp"
+#endif
 #include "stroke/WallStrokeSettings.hpp"
 #include "stroke/RoomWallStroke.hpp"
 
@@ -23,8 +26,16 @@
 
 namespace
 {
+#ifdef BK_WINDOW_APP
+    constexpr bool WindowApp=true;
+    constexpr wchar_t WindowClassName[]=L"BackgroundKernelVisualizer";
+    constexpr wchar_t WindowTitle[]=L"Background Kernel Visualizer";
+    constexpr WPARAM OpenSettings=0x1000;
+#else
+    constexpr bool WindowApp=false;
     constexpr wchar_t WindowClassName[] = L"RoomPreviewWindow";
     constexpr wchar_t WindowTitle[] = L"HDR room";
+#endif
     constexpr int RenderToggleKey = 9;
     constexpr UINT SettingsMessage=WM_APP;
     constexpr UINT SyncMessage=WM_APP+1;
@@ -145,7 +156,8 @@ namespace
                 throw std::runtime_error("The presentation QPC clock is unavailable");
             clockHz_ = static_cast<double>(frequency.QuadPart);
             syncChangedEvent_=CreateEventW(nullptr,FALSE,FALSE,
-                bk::visualizer::settings::SyncChangedEvent);
+                WindowApp?bk::visualizer::settings::WindowSyncChangedEvent:
+                    bk::visualizer::settings::SyncChangedEvent);
             if(!syncChangedEvent_)
                 throw std::runtime_error("Creating presentation-sync settings event failed");
             UpdateSync();
@@ -153,19 +165,27 @@ namespace
             {
                 if(!ClaimSurface()) return ERROR_BUSY;
             }
+            else if constexpr(WindowApp)
+            {
+                if(!CreateSessionSignals()) return ERROR_BUSY;
+            }
             if (visualizerMode_)
             {
                 if(!originBus_.Open())
                     throw std::runtime_error("Creating live ray origin channel failed");
-                eyeChangedEvent_=CreateEventW(nullptr,FALSE,FALSE,bk::visualizer::settings::SettingsChanged);
+                eyeChangedEvent_=CreateEventW(nullptr,FALSE,FALSE,WindowApp?
+                    bk::visualizer::settings::WindowSettingsChanged:bk::visualizer::settings::SettingsChanged);
                 eyeAppliedEvent_=CreateEventW(nullptr,FALSE,FALSE,bk::visualizer::settings::SettingsApplied);
                 if(!eyeChangedEvent_ || !eyeAppliedEvent_) throw std::runtime_error("Creating physical-view settings events failed");
                 UpdateSettings();
-                headCenterEvent_=CreateEventW(nullptr,FALSE,FALSE,bk::tracking::HeadCenterEvent);
+                headCenterEvent_=CreateEventW(nullptr,FALSE,FALSE,WindowApp?
+                    bk::tracking::WindowHeadCenterEvent:bk::tracking::HeadCenterEvent);
                 if(!headCenterEvent_) throw std::runtime_error("Creating head-centering event failed");
                 trackSource_=std::make_unique<bk::tracking::OpenTrackPose>();
-                trackWriter_=std::make_unique<bk::tracking::HeadTrackStateWriter>();
-                runtimeWriter_=std::make_unique<bk::visualizer::runtime::SceneStateWriter>();
+                trackWriter_=std::make_unique<bk::tracking::HeadTrackStateWriter>(
+                    WindowApp?bk::tracking::WindowHeadStateName:bk::tracking::HeadStateName);
+                if(!WindowApp)
+                    runtimeWriter_=std::make_unique<bk::visualizer::runtime::SceneStateWriter>();
                 runtime_.processId=GetCurrentProcessId();runtime_.frequency=frequency.QuadPart;
             }
             RegisterWindowClass();
@@ -189,15 +209,7 @@ namespace
             else
             {
                 CreateSurfaceWindow(showCommand);
-                RECT client{};
-                GetClientRect(window_, &client);
-                renderer_ = std::make_unique<bk::render::HdrRoomRenderer>();
-                renderer_->Initialize(
-                    window_,
-                    static_cast<uint32_t>(client.right),
-                    static_cast<uint32_t>(client.bottom));
-                renderer_->SetPaperWhiteNits(static_cast<float>(paperWhiteNits_));
-                renderer_->SetPresentationSync(syncMode_);
+                EnableRenderer();
             }
 
             syncPost_={threadId,SyncMessage};
@@ -206,8 +218,11 @@ namespace
             {
                 settingsPost_={threadId,SettingsMessage};
                 ArmSignal(settingsWait_,eyeChangedEvent_,settingsPost_);
-                originPost_={threadId,OriginMessage};
-                ArmSignal(originWait_,originBus_.Changed(),originPost_);
+                if(!WindowApp)
+                {
+                    originPost_={threadId,OriginMessage};
+                    ArmSignal(originWait_,originBus_.Changed(),originPost_);
+                }
             }
             if(stopEvent_)
             {
@@ -223,9 +238,9 @@ namespace
             if(readyEvent_ && startEnabled_)
             {
                 if(!window_ || !renderer_ || !IsWindowVisible(window_) ||
-                    GetParent(window_)!=wallpaperHost_)
+                    (desktopMode_ && GetParent(window_)!=wallpaperHost_))
                     throw std::runtime_error(
-                        "The Explorer surface failed readiness validation");
+                        "The visualizer window failed readiness validation");
                 SetEvent(readyEvent_);
             }
 
@@ -234,6 +249,9 @@ namespace
             {
                 while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
                 {
+#ifdef BK_WINDOW_APP
+                    if(settingsPanel_.Handle(message)) continue;
+#endif
                     if(message.message==SettingsMessage)
                     {
                         UpdateSettings();
@@ -299,11 +317,11 @@ namespace
                             visiblePath_,sizeResponse_);
                         const auto tracked=trackSource_->LatestPose();
                         if(WaitForSingleObject(headCenterEvent_,0)==WAIT_OBJECT_0) {
-                            headView_.CenterNext();centerAckPending_=true;
+                            headView_.CenterNext();centerAckPending_=!WindowApp;
                         }
-                        const auto eye=headView_.ApplyPose(tracked,eyeDistanceMm_,trackDepthScale_);
+                        const auto eye=headView_.ApplyPose(tracked,eyeDistanceMm_,trackDepthScale_,viewedScreenScale_);
                         const auto* strokeFrame=visiblePath_.Ready()?&frame:nullptr;
-                        const auto strokeView=stroke_.CurrentView();
+                        const auto strokeView=stroke_.CurrentView(spectrum_.WindowDbfs());
                         QueryPerformanceCounter(&pathEnd);
                         renderer_->Render(
                             strokeFrame,trail.points,sweep.points,&eye,{},&strokeView);
@@ -336,15 +354,20 @@ namespace
                                 bk::visualizer::SizeLagTicks);
                             runtime_.sizeMoveMm=bk::visualizer::Length(current-past);
                         }
-                        runtimeWriter_->Publish(runtime_);
-                        status.rawPose=tracked.pose;status.neutralPose=headView_.NeutralPose();status.eye={eye.position.x,eye.position.y,eye.position.z};
+                        if(runtimeWriter_) runtimeWriter_->Publish(runtime_);
+                        status.rawPose=tracked.pose;status.neutralPose=headView_.NeutralPose();
+                        status.eye={eye.position.x/viewedScreenScale_,eye.position.y/viewedScreenScale_,eye.position.z/viewedScreenScale_};
                         status.distanceMm=eyeDistanceMm_;
                         status.lightDepth=bk::scene::MakeLight(frame.dotXmm,frame.dotYmm,2*frame.dotRadiusMm,{frame.red,frame.green,frame.blue},frame.dotZmm).position.z;
                         trackWriter_->Publish(status);
-                        if(centerAckPending_ && headView_.Centered() && !headView_.CenterPending()) {
-                            const auto centerAck=OpenEventW(EVENT_MODIFY_STATE,FALSE,bk::tracking::HeadAppliedEvent);
-                            if(centerAck) { SetEvent(centerAck);CloseHandle(centerAck); }
-                            centerAckPending_=false;
+                        if constexpr(!WindowApp)
+                        {
+                            if(centerAckPending_ && headView_.Centered() && !headView_.CenterPending())
+                            {
+                                const auto centerAck=OpenEventW(EVENT_MODIFY_STATE,FALSE,bk::tracking::HeadAppliedEvent);
+                                if(centerAck) { SetEvent(centerAck);CloseHandle(centerAck); }
+                                centerAckPending_=false;
+                            }
                         }
                         visiblePath_.MarkPresented();
                         sourcePath_.MarkPresented();
@@ -357,7 +380,14 @@ namespace
                 }
                 else
                 {
-                    WaitMessage();
+                    if constexpr(WindowApp)
+                    {
+                        UpdateVisualizer();
+                        visiblePath_.MarkPresented();
+                        sourcePath_.MarkPresented();
+                        MsgWaitForMultipleObjectsEx(0,nullptr,16,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+                    }
+                    else WaitMessage();
                 }
             }
 
@@ -378,6 +408,11 @@ namespace
                 ownerResult!=WAIT_ABANDONED)
                 return false;
             ownerHeld_=true;
+            return CreateSessionSignals();
+        }
+
+        bool CreateSessionSignals()
+        {
             stopEvent_=CreateEventW(
                 nullptr,TRUE,FALSE,stopEventName_);
             if(!stopEvent_)
@@ -519,7 +554,23 @@ namespace
         {
             switch (message)
             {
+#ifdef BK_WINDOW_APP
+            case WM_SYSCOMMAND:
+                if((wParam&0xfff0)==OpenSettings)
+                {
+                    settingsPanel_.Show(true);
+                    return 0;
+                }
+                break;
+#endif
             case WM_KEYDOWN:
+#ifdef BK_WINDOW_APP
+                if(wParam==VK_F2)
+                {
+                    settingsPanel_.Show(true);
+                    return 0;
+                }
+#endif
                 if (wParam == VK_ESCAPE)
                 {
                     DestroyWindow(window_);
@@ -639,7 +690,7 @@ namespace
                 return;
             }
 
-            RECT rectangle{0, 0, 1280, 720};
+            RECT rectangle{0, 0, 1280, WindowApp?363:720};
             AdjustWindowRect(&rectangle, WS_OVERLAPPEDWINDOW, FALSE);
             window_ = CreateWindowExW(
                 0,
@@ -658,6 +709,9 @@ namespace
             {
                 throw std::runtime_error("CreateWindowExW failed");
             }
+#ifdef BK_WINDOW_APP
+            AppendMenuW(GetSystemMenu(window_,FALSE),MF_STRING,OpenSettings,L"Scene settings...\tF2");
+#endif
             ShowWindow(window_, showCommand);
             UpdateWindow(window_);
         }
@@ -686,12 +740,13 @@ namespace
             warmRenderer->Initialize(
                 window_,
                 width,
-                height);
+                height,WindowApp);
             warmRenderer->SetPaperWhiteNits(static_cast<float>(paperWhiteNits_));
             warmRenderer->SetPresentationSync(syncMode_);
             if(visualizerMode_)
             {
-                const auto warmEye=headView_.ApplyPose(trackSource_->LatestPose(),eyeDistanceMm_,trackDepthScale_);
+                const auto warmEye=headView_.ApplyPose(trackSource_->LatestPose(),
+                    eyeDistanceMm_,trackDepthScale_,viewedScreenScale_);
                 warmRenderer->Render(nullptr,{}, {},&warmEye);
             }
             else
@@ -705,10 +760,9 @@ namespace
                 freshCapture->Start();audioCapture_=std::move(freshCapture);
             }
             renderer_ = std::move(warmRenderer);
-            SetWindowPos(
+            if(desktopMode_) SetWindowPos(
                 window_, HWND_BOTTOM, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            ShowWindow(window_, SW_SHOWNOACTIVATE);
             UpdateWindow(window_);
         }
 
@@ -744,7 +798,7 @@ namespace
             if(priorHost && IsWindow(priorHost))
                 RedrawWindow(priorHost,nullptr,nullptr,
                     RDW_INVALIDATE|RDW_INTERNALPAINT|RDW_ALLCHILDREN);
-            const HWND progman=FindWindowW(L"Progman",nullptr);
+            const HWND progman=desktopMode_?FindWindowW(L"Progman",nullptr):nullptr;
             if(progman)
                 RedrawWindow(progman,nullptr,nullptr,
                     RDW_INVALIDATE|RDW_INTERNALPAINT|RDW_ALLCHILDREN);
@@ -791,6 +845,7 @@ namespace
 
         void UpdateVisualizer()
         {
+            if(WindowApp) UpdateOrigin();
             if (!audioCapture_)
             {
                 return;
@@ -951,11 +1006,19 @@ namespace
             spectrum_.SetPalette(spectrumConfig.palette);
             spectrum_.SetPaletteIndex(colorPalette);
             stroke_.Configure(bk::stroke::Load(),bk::stroke::LoadCast(),
-                verticalRange);
+                verticalRange,bk::stroke::LoadOpacityResponse(verticalRange.top));
             UpdateOrigin();
             audioModel_.SetTopMap(verticalRange,topDecay);
             if(renderer_) renderer_->SetPaperWhiteNits(static_cast<float>(paperWhite));
             eyeDistanceMm_=eyeDistance;
+            if(WindowApp)
+            {
+                double diagonal{};
+                const auto diagonalStatus=bk::visualizer::settings::ReadViewedDiagonal(diagonal);
+                if(diagonalStatus!=ERROR_SUCCESS || !bk::scene::ValidViewedScreen(diagonal,eyeDistance))
+                    diagonal=bk::scene::ReferenceScreenDiagonalInches;
+                viewedScreenScale_=bk::scene::ViewedScreenScale(diagonal);
+            }
             paperWhiteNits_=paperWhite;
             trackDepthScale_=spectrumConfig.reverseTrackZ!=0?1.0:-1.0;
             pursuitMap_=pursuitMap;
@@ -983,6 +1046,9 @@ namespace
         HINSTANCE instance_{};
         HWND window_{};
         HWND wallpaperHost_{};
+#ifdef BK_WINDOW_APP
+        bk::app::SceneSettingsPanel settingsPanel_;
+#endif
         HANDLE ownerMutex_{},stopEvent_{},readyEvent_{};
         HANDLE eyeChangedEvent_{},eyeAppliedEvent_{},syncChangedEvent_{};
         HANDLE stopWait_{},settingsWait_{},syncWait_{};
@@ -998,6 +1064,7 @@ namespace
         bk::visualizer::runtime::SceneRunState runtime_;
         bk::tracking::HeadView headView_;
         double eyeDistanceMm_{bk::scene::BaseEyeMm};
+        double viewedScreenScale_{1.0};
         double paperWhiteNits_{bk::render::hdr::BasePaperWhite};
         double trackDepthScale_{-1.0};
         bk::visualizer::PursuitMap pursuitMap_{};
@@ -1048,10 +1115,10 @@ int WINAPI wWinMain(const HINSTANCE instance, HINSTANCE, PWSTR commandLine, cons
 #ifdef BK_VISUALIZER
     visualizerMode = true;
 #endif
-    const wchar_t* stopEventName = visualizerMode
+    const wchar_t* stopEventName = WindowApp?bk::app::surface::WindowStop:visualizerMode
         ? bk::app::surface::VisualStop
         : bk::app::surface::RenderStop;
-    const wchar_t* readyEventName = visualizerMode
+    const wchar_t* readyEventName = WindowApp?bk::app::surface::WindowReady:visualizerMode
         ? bk::app::surface::VisualReady
         : bk::app::surface::RenderReady;
     if (commandLine && wcsstr(commandLine, L"--stop"))
@@ -1067,8 +1134,8 @@ int WINAPI wWinMain(const HINSTANCE instance, HINSTANCE, PWSTR commandLine, cons
     }
     try
     {
-        bool desktopMode = commandLine && wcsstr(commandLine, L"--desktop");
-        const bool startEnabled = !(commandLine && wcsstr(commandLine, L"--disabled"));
+        bool desktopMode = !WindowApp && commandLine && wcsstr(commandLine, L"--desktop");
+        const bool startEnabled = WindowApp || !(commandLine && wcsstr(commandLine, L"--disabled"));
         const bool manageHotkey = !(commandLine && (
             wcsstr(commandLine, L"--render-worker") ||
             wcsstr(commandLine, L"--visualizer-worker")));

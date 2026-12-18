@@ -35,8 +35,10 @@ namespace bk::tracking
     {
     public:
         void CenterNext() { centerPending_=true; }
-        scene::EyePose ApplyPose(const PoseSample& sample,double distanceMm,double depthScale=-1.0)
+        scene::EyePose ApplyPose(const PoseSample& sample,double distanceMm,
+            double depthScale=-1.0,double screenScale=1.0)
         {
+            const double safeCoordMm=std::sqrt(static_cast<double>(std::numeric_limits<float>::max()))/4;
             if(sample.validPackets)
             {
                 if(!centered_ || centerPending_) { neutralPose_=sample.pose;centered_=true;centerPending_=false; }
@@ -44,14 +46,23 @@ namespace bk::tracking
                     -(sample.pose[0]-neutralPose_[0])*10.0,
                     (sample.pose[1]-neutralPose_[1])*10.0,
                     depthScale*(sample.pose[2]-neutralPose_[2])*10.0};
-                const double safeCoordMm=std::sqrt(static_cast<double>(std::numeric_limits<float>::max()))/4;
-                offsetValid_=std::isfinite(screenOffsetMm.x)&&std::isfinite(screenOffsetMm.y)&&std::isfinite(screenOffsetMm.z)&&
-                    std::abs(screenOffsetMm.x)<safeCoordMm&&std::abs(screenOffsetMm.y)<safeCoordMm&&std::abs(screenOffsetMm.z)<safeCoordMm&&
-                    screenOffsetMm.z-distanceMm<scene::FrontEdgeZmm();
+                const auto modelOffset=screenOffsetMm*screenScale;
+                offsetValid_=std::abs(modelOffset.x)<safeCoordMm&&
+                    std::abs(modelOffset.y)<safeCoordMm&&std::abs(modelOffset.z)<safeCoordMm&&
+                    modelOffset.z-distanceMm*screenScale<scene::FrontEdgeZmm();
                 if(offsetValid_) screenOffsetMm_=screenOffsetMm;
             }
-            scene::EyePose eye;eye.position=screenOffsetMm_+scene::Vec{0,0,-distanceMm};
-            if(eye.position.z>=scene::FrontEdgeZmm()) { screenOffsetMm_={};eye.position={0,0,-distanceMm};offsetValid_=false; }
+            scene::EyePose eye;
+            eye.position=(screenOffsetMm_+scene::Vec{0,0,-distanceMm})*screenScale;
+            if(!(std::abs(eye.position.x)<safeCoordMm &&
+                 std::abs(eye.position.y)<safeCoordMm &&
+                 std::abs(eye.position.z)<safeCoordMm &&
+                 eye.position.z<scene::FrontEdgeZmm()))
+            {
+                screenOffsetMm_={};
+                eye.position={0,0,-distanceMm*screenScale};
+                offsetValid_=false;
+            }
             return eye;
         }
         const PoseCmDeg& NeutralPose() const { return neutralPose_; }

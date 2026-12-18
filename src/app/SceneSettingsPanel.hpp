@@ -16,9 +16,10 @@ namespace bk::app
     {
     public:
         ~SceneSettingsPanel() { if(window_) DestroyWindow(window_); }
-        void Show()
+        void Show(const bool windowApp=false)
         {
             if(window_) { RefreshTrackStatus();ShowWindow(window_,SW_SHOWNORMAL);SetForegroundWindow(window_);AnnounceOpened();return; }
+            windowApp_=windowApp;
             INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_BAR_CLASSES};
             InitCommonControlsEx(&controls);
             WNDCLASSW type{};type.lpfnWndProc=WindowProc;type.hInstance=GetModuleHandleW(nullptr);
@@ -81,13 +82,26 @@ namespace bk::app
                     x,y,w,h,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);
                 SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return control;
             };
-            child(L"STATIC",L"Eye center (mm)",0,18,18,375,24,100);
+            child(L"STATIC",windowApp_?L"Eye distance (in)":L"Eye center (mm)",0,18,18,375,24,100);
             eyeDistance_=child(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,18,48,160,26,101);
             double millimeters{}; const auto status=visualizer::settings::ReadEyeDistance(millimeters);
             if(status!=ERROR_SUCCESS) millimeters=scene::BaseEyeMm;
-            SetNumber(eyeDistance_,millimeters);
-            wchar_t geometry[256]{};swprintf_s(geometry,L"Box mm: %.2f x %.1f x %.1f",scene::ScreenChordMm,scene::ScreenHeightMm,scene::BackWallMm);
-            child(L"STATIC",geometry,0,18,84,492,40,102);
+            SetNumber(eyeDistance_,windowApp_?millimeters/scene::MillimetersPerInch:millimeters);
+            if(windowApp_)
+            {
+                child(L"STATIC",L"Viewed screen diagonal (in)",0,198,18,290,24,102);
+                viewedDiagonal_=child(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,198,48,160,26,109);
+                double inches=scene::ReferenceScreenDiagonalInches;
+                if(visualizer::settings::ReadViewedDiagonal(inches)!=ERROR_SUCCESS)
+                    inches=scene::ReferenceScreenDiagonalInches;
+                SetNumber(viewedDiagonal_,inches);
+            }
+            else
+            {
+                wchar_t geometry[256]{};
+                swprintf_s(geometry,L"Box mm: %.2f x %.1f x %.1f",scene::ScreenChordMm,scene::ScreenHeightMm,scene::BackWallMm);
+                child(L"STATIC",geometry,0,18,84,492,40,102);
+            }
             trackStatus_=child(L"STATIC",L"",0,18,128,396,54,106);
             child(L"BUTTON",L"Center head",WS_TABSTOP|BS_PUSHBUTTON,18,190,164,28,104);
             child(L"BUTTON",L"Refresh status",WS_TABSTOP|BS_PUSHBUTTON,194,190,120,28,105);
@@ -202,13 +216,16 @@ namespace bk::app
             UpdateCastFields();
             child(L"STATIC",L"Wall stroke",0,900,174,340,20,220);
             const auto strokeValue=stroke::Load();
-            const std::array<const wchar_t*,5> names{
+            const auto opacityResponse=stroke::LoadOpacityResponse(verticalRange.top);
+            const std::array<const wchar_t*,8> names{
                 L"Rest width (cm)",L"Move width (cm)",
-                L"Quiet trail (cm)",L"Loud trail (cm)",L"Wall opacity (%)"};
-            const std::array<double,5> values{strokeValue.restWidthCm,
+                L"Quiet trail (cm)",L"Loud trail (cm)",L"Wall opacity (%)",
+                L"Opacity low (dBFS)",L"Opacity high (dBFS)",L"Opacity curve exponent"};
+            const std::array<double,8> values{strokeValue.restWidthCm,
                 strokeValue.fullWidthCm,strokeValue.quietTrailCm,
-                strokeValue.loudTrailCm,strokeValue.opacityPct};
-            for(int entry=0;entry<5;++entry)
+                strokeValue.loudTrailCm,strokeValue.opacityPct,
+                opacityResponse.lowDbfs,opacityResponse.highDbfs,opacityResponse.exponent};
+            for(int entry=0;entry<static_cast<int>(names.size());++entry)
             {
                 const int column=entry&1,row=entry/2,x=900+174*column,y=202+58*row;
                 child(L"STATIC",names[entry],0,x,y,160,20,230+entry);
@@ -217,7 +234,7 @@ namespace bk::app
                 SetNumber(strokeEdit_[entry],values[entry]);
             }
             paintEnabled_=child(L"BUTTON",L"Wall paint",
-                WS_TABSTOP|BS_AUTOCHECKBOX,900,366,340,24,272);
+                WS_TABSTOP|BS_AUTOCHECKBOX,900,432,340,24,272);
             SendMessageW(paintEnabled_,BM_SETCHECK,
                 strokeValue.paintEnabled?BST_CHECKED:BST_UNCHECKED,0);
             error_=child(L"STATIC",L"",0,18,771,1210,28,103);
@@ -301,7 +318,7 @@ namespace bk::app
         void RefreshTrackStatus()
         {
             tracking::HeadTrackState status;
-            if(!tracking::ReadHeadTrackState(status)) { SetWindowTextW(trackStatus_,L"Scene: unavailable");return; }
+            if(!tracking::ReadHeadTrackState(status,windowApp_?tracking::WindowHeadStateName:tracking::HeadStateName)) { SetWindowTextW(trackStatus_,L"Scene: unavailable");return; }
             wchar_t text[256]{};
             if(status.socketError) swprintf_s(text,L"UDP receiver error %u on 127.0.0.1:4242.",status.socketError);
             else if(!status.validPackets) swprintf_s(text,L"UDP packets: 0");
@@ -315,21 +332,30 @@ namespace bk::app
         }
         void CenterHead()
         {
-            const auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,tracking::HeadCenterEvent);
-            if(!event) { SetWindowTextW(error_,L"Start the kernel with Numpad 9, then its scene with Numpad 8.");return; }
+            const auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,
+                windowApp_?tracking::WindowHeadCenterEvent:tracking::HeadCenterEvent);
+            if(!event) { SetWindowTextW(error_,L"Start the visualizer to center the head position.");return; }
             SetEvent(event);CloseHandle(event);
             SetWindowTextW(error_,L"Neutral: requested");
             RefreshTrackStatus();
         }
         void Save()
         {
-            const auto length=GetWindowTextLengthW(eyeDistance_);
-            std::wstring text(static_cast<std::size_t>(length)+1,L'\0');GetWindowTextW(eyeDistance_,text.data(),length+1);
-            wchar_t* end{};errno=0;const double millimeters=std::wcstod(text.c_str(),&end);
-            while(end && iswspace(*end)) ++end;
-            if(end==text.c_str() || !end || *end || errno==ERANGE || !scene::ValidEyeDistanceMm(millimeters))
+            double eyeDistance{};
+            if(!ReadNumber(eyeDistance_,eyeDistance))
             {
-                SetWindowTextW(error_,L"Enter a finite distance beyond the curved screen edges.");SetFocus(eyeDistance_);return;
+                SetWindowTextW(error_,L"Enter a finite eye distance.");SetFocus(eyeDistance_);return;
+            }
+            const double millimeters=windowApp_?eyeDistance*scene::MillimetersPerInch:eyeDistance;
+            if(!scene::ValidEyeDistanceMm(millimeters))
+            {
+                SetWindowTextW(error_,L"Enter a distance beyond the curved screen edges.");SetFocus(eyeDistance_);return;
+            }
+            double diagonal{};
+            if(windowApp_ && (!ReadNumber(viewedDiagonal_,diagonal) || !scene::ValidViewedScreen(diagonal,millimeters)))
+            {
+                SetWindowTextW(error_,L"Enter a positive screen diagonal that places the eye beyond the curved edges.");
+                SetFocus(viewedDiagonal_);return;
             }
             visualizer::settings::SpectrumConfig spectrum;
             for(int band=0;band<3;++band) {
@@ -349,12 +375,14 @@ namespace bk::app
                 return ReadNumber(control,parsed);
             };
             auto strokeValue=stroke::Load();
+            stroke::OpacityResponse opacityResponse;
             strokeValue.paintEnabled=
                 SendMessageW(paintEnabled_,BM_GETCHECK,0,0)==BST_CHECKED;
-            const std::array<double*,5> strokeField{&strokeValue.restWidthCm,
+            const std::array<double*,8> strokeField{&strokeValue.restWidthCm,
                 &strokeValue.fullWidthCm,&strokeValue.quietTrailCm,
-                &strokeValue.loudTrailCm,&strokeValue.opacityPct};
-            for(int entry=0;entry<5;++entry)
+                &strokeValue.loudTrailCm,&strokeValue.opacityPct,
+                &opacityResponse.lowDbfs,&opacityResponse.highDbfs,&opacityResponse.exponent};
+            for(std::size_t entry=0;entry<strokeField.size();++entry)
             {
                 double value{};
                 if(!parse(strokeEdit_[entry],value))
@@ -363,6 +391,11 @@ namespace bk::app
             }
             if(!stroke::Valid(strokeValue))
             {SetWindowTextW(error_,L"Wall stroke values must be finite.");return;}
+            if(!stroke::ValidOpacityResponse(opacityResponse))
+            {
+                SetWindowTextW(error_,L"Use an opacity high above the low and a positive curve exponent.");
+                SetFocus(strokeEdit_[opacityResponse.exponent<=0.0?7:6]);return;
+            }
             visualizer::EntropyPursuit entropyPursuit;
             if(!parse(focusedLife_,entropyPursuit.focusedHalfLifeSec) ||
                !parse(uniformLife_,entropyPursuit.uniformHalfLifeSec) ||
@@ -432,6 +465,10 @@ namespace bk::app
             if(paletteStatus!=ERROR_SUCCESS) { SetWindowTextW(error_,L"Windows could not save the color palette.");return; }
             const auto status=visualizer::settings::WriteEyeDistance(millimeters);
             if(status!=ERROR_SUCCESS) { SetWindowTextW(error_,L"Windows could not save the distance. It was not applied.");return; }
+            if(windowApp_ && visualizer::settings::WriteViewedDiagonal(diagonal)!=ERROR_SUCCESS)
+            {
+                SetWindowTextW(error_,L"Windows could not save the viewed screen diagonal.");return;
+            }
             const auto halfLifeStatus=visualizer::settings::WriteEntropyPursuit(entropyPursuit);
             if(halfLifeStatus!=ERROR_SUCCESS) { SetWindowTextW(error_,L"Windows could not save the entropy LR/UD smoothing.");return; }
             const auto dbfsStatus=visualizer::settings::WriteVolumePursuit(volumePursuit);
@@ -448,13 +485,18 @@ namespace bk::app
             if(topDecayStatus!=ERROR_SUCCESS) { SetWindowTextW(error_,L"Windows could not save the Top decay.");return; }
             const auto strokeStatus=stroke::Store(strokeValue);
             if(strokeStatus!=ERROR_SUCCESS) { SetWindowTextW(error_,L"Windows could not save wall stroke values.");return; }
+            const auto opacityStatus=stroke::StoreOpacityResponse(opacityResponse);
+            if(opacityStatus!=ERROR_SUCCESS) { SetWindowTextW(error_,L"Windows could not save the paint opacity response.");return; }
             const auto castStatus=stroke::StoreCast(castDraft_);
             if(castStatus!=ERROR_SUCCESS) { SetWindowTextW(error_,L"Windows could not save the ray source position.");return; }
             castPreview_=false;
-            const auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,visualizer::settings::SettingsChanged);
-            if(event) { SetEvent(event);CloseHandle(event); }
-            const auto syncEvent=OpenEventW(EVENT_MODIFY_STATE,FALSE,visualizer::settings::SyncChangedEvent);
-            if(syncEvent) { SetEvent(syncEvent);CloseHandle(syncEvent); }
+            for(const auto* name : {visualizer::settings::SettingsChanged,
+                visualizer::settings::WindowSettingsChanged,visualizer::settings::SyncChangedEvent,
+                visualizer::settings::WindowSyncChangedEvent})
+            {
+                const auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,name);
+                if(event) { SetEvent(event);CloseHandle(event); }
+            }
             DestroyWindow(window_);
         }
         static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wparam,LPARAM lparam)
@@ -503,11 +545,12 @@ namespace bk::app
         HWND focusedLife_{},uniformLife_{},entropyCurve_{},volumeCurve_{},volumeZero_{};
         HWND maxDiameterPx_{},sizeCurve_{},invertSize_{},syncMode_{},paletteChoice_{};
         HWND paintEnabled_{};
+        HWND viewedDiagonal_{};
         std::array<HWND,3> anchorEdit_{};
         std::array<HWND,3> sourceDial_{},sourceLabel_{},sourceEdit_{};
-        std::array<HWND,5> strokeEdit_{};
+        std::array<HWND,8> strokeEdit_{};
         stroke::OriginBus originBus_;
         stroke::CastPoint castDraft_{},castRestore_{};
-        bool castPreview_{};
+        bool castPreview_{},windowApp_{};
     };
 }

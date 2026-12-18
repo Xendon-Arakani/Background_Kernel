@@ -15,7 +15,9 @@ namespace bk::visualizer::settings
     inline constexpr wchar_t SettingsPath[] = L"Software\\BackgroundKernel\\Visualizer";
     inline constexpr wchar_t EyeDistanceKey[] = L"EyeDistanceMm";
     inline constexpr wchar_t CompatEyeInchesKey[] = L"EyeDistanceInches";
+    inline constexpr wchar_t ViewedDiagonalKey[] = L"ViewedScreenDiagonalInches";
     inline constexpr wchar_t SettingsChanged[] = L"Local\\BkSetChanged";
+    inline constexpr wchar_t WindowSettingsChanged[] = L"Local\\BkWindowSetChanged";
     inline constexpr wchar_t SettingsApplied[] = L"Local\\BkSetApplied";
     inline constexpr wchar_t PanelOpenedEvent[] = L"Local\\BkPanelOpen";
     inline constexpr wchar_t PaperWhiteKey[] = L"PaperWhiteNits";
@@ -23,6 +25,7 @@ namespace bk::visualizer::settings
     inline constexpr wchar_t TopDecayKey[] = L"TopDecay";
     inline constexpr wchar_t SyncModeKey[] = L"PresentationSyncV1";
     inline constexpr wchar_t SyncChangedEvent[] = L"Local\\BkSyncChanged";
+    inline constexpr wchar_t WindowSyncChangedEvent[] = L"Local\\BkWindowSyncChanged";
     inline constexpr wchar_t PaletteChoiceKey[] = L"ColorPaletteSelectionV1";
 
     inline constexpr wchar_t SpectrumConfigKey[] = L"SpectralControlsV1";
@@ -32,6 +35,37 @@ namespace bk::visualizer::settings
     inline constexpr wchar_t CompatSizeCurveKey[]=L"DisplacementSizeCurveExponentV1";
     inline constexpr wchar_t CompatSizeMapKey[]=L"DisplacementSizeControlsV2";
     inline constexpr wchar_t MoveSizeMapKey[]=L"DisplacementSizeControlsV3";
+
+    inline LSTATUS ReadViewedDiagonal(double& inches)
+    {
+        double value{};
+        DWORD bytes=sizeof(value);
+        const auto status=RegGetValueW(HKEY_CURRENT_USER,SettingsPath,
+            ViewedDiagonalKey,RRF_RT_REG_BINARY,nullptr,&value,&bytes);
+        if(status==ERROR_FILE_NOT_FOUND || status==ERROR_PATH_NOT_FOUND)
+        {
+            inches=scene::ReferenceScreenDiagonalInches;
+            return ERROR_SUCCESS;
+        }
+        if(status!=ERROR_SUCCESS) return status;
+        if(bytes!=sizeof(value) || !std::isfinite(value) || value<=0.0)
+            return ERROR_INVALID_DATA;
+        inches=value;
+        return ERROR_SUCCESS;
+    }
+
+    inline LSTATUS WriteViewedDiagonal(const double inches)
+    {
+        if(!std::isfinite(inches) || inches<=0.0) return ERROR_INVALID_DATA;
+        HKEY opened{};
+        const auto status=RegCreateKeyExW(HKEY_CURRENT_USER,SettingsPath,0,nullptr,
+            REG_OPTION_NON_VOLATILE,KEY_SET_VALUE,nullptr,&opened,nullptr);
+        if(status!=ERROR_SUCCESS) return status;
+        const auto result=RegSetValueExW(opened,ViewedDiagonalKey,0,REG_BINARY,
+            reinterpret_cast<const BYTE*>(&inches),sizeof(inches));
+        RegCloseKey(opened);
+        return result;
+    }
     inline LSTATUS ReadPaletteChoice(std::size_t& paletteIndex,
         const wchar_t* key=SettingsPath) {
         DWORD value{},bytes=sizeof(value);

@@ -37,6 +37,19 @@ namespace bk::scene
         return std::isfinite(millimeters) && millimeters > -FrontEdgeZmm() &&
             millimeters < std::sqrt(static_cast<double>(std::numeric_limits<float>::max()))/4;
     }
+    inline const double ReferenceScreenDiagonalInches=
+        std::hypot(ScreenChordMm,ScreenHeightMm)/MillimetersPerInch;
+
+    inline double ViewedScreenScale(const double diagonalInches) noexcept
+    {
+        return ReferenceScreenDiagonalInches/diagonalInches;
+    }
+
+    inline bool ValidViewedScreen(const double diagonalInches,const double eyeDistanceMm) noexcept
+    {
+        return diagonalInches>0.0 && std::isfinite(diagonalInches) &&
+            ValidEyeDistanceMm(eyeDistanceMm*ViewedScreenScale(diagonalInches));
+    }
     inline Vec GlassPoint(double u, double v)
     {
         const auto angle=(u-0.5)*ScreenArcWidthMm/ScreenCurveRadiusMm;

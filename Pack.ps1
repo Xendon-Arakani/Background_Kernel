@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$OutRoot = '',
-    [string]$Version = '0.1.0'
+    [string]$Version = '0.2.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,6 +45,9 @@ if ($LASTEXITCODE) { throw 'build_failed' }
 if ($LASTEXITCODE) { throw 'policy_failed' }
 & cmake --install $build --config Release --component Runtime --prefix $stage
 if ($LASTEXITCODE) { throw 'install_failed' }
+$windowName = "BackgroundKernel-Visualizer-$Version-win64"
+& cpack --config (Join-Path $build 'CPackConfig.cmake') -C Release -B $out -D "CPACK_PACKAGE_FILE_NAME=$windowName"
+if ($LASTEXITCODE) { throw 'window_package_failed' }
 
 $entries = Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
     [ordered]@{
@@ -60,7 +63,7 @@ $allowText=[ordered]@{version=$Version;commit=$commit;files=@($entries)} |
 
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -LiteralPath $stage -DestinationPath $zip -CompressionLevel Optimal
-$artifacts = @($zip)
+$artifacts = @($zip, (Join-Path $out "$windowName.zip"))
 if ($repo) {
     if (Test-Path -LiteralPath $source) { Remove-Item -LiteralPath $source -Force }
     & git -C $root archive --format=zip --output=$source HEAD

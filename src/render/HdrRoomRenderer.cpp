@@ -20,8 +20,6 @@ namespace bk::render
 {
     namespace
     {
-        constexpr DXGI_FORMAT BackBufferFormat =
-            DXGI_FORMAT_R16G16B16A16_FLOAT;
         constexpr std::uint32_t ConstantAlign = 256;
         constexpr std::size_t CapsuleVertexCount = 6;
 
@@ -371,9 +369,12 @@ namespace bk::render
     void HdrRoomRenderer::Initialize(
         const HWND window,
         const std::uint32_t width,
-        const std::uint32_t height)
+        const std::uint32_t height,
+        const bool captureWindow)
     {
         window_ = window;
+        captureWindow_=captureWindow;
+        if(captureWindow_) backBufferFormat_=DXGI_FORMAT_B8G8R8A8_UNORM;
         width_ = std::max(width, 1u);
         height_ = std::max(height, 1u);
 
@@ -647,7 +648,7 @@ namespace bk::render
         DXGI_SWAP_CHAIN_DESC1 description{};
         description.Width = width_;
         description.Height = height_;
-        description.Format = BackBufferFormat;
+        description.Format = backBufferFormat_;
         description.SampleDesc = {1, 0};
         description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         description.BufferCount = FrameCount;
@@ -672,22 +673,23 @@ namespace bk::render
         ThrowIfFailed(
             swapChain.As(&swapChain_),
             "Query IDXGISwapChain4");
+        const auto colorSpace=captureWindow_?DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709:
+            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
         UINT colorSpaceSupport = 0;
         ThrowIfFailed(
             swapChain_->CheckColorSpaceSupport(
-                DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+                colorSpace,
                 &colorSpaceSupport),
             "Check scRGB color-space support");
         if ((colorSpaceSupport &
             DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) == 0)
         {
             throw std::runtime_error(
-                "The output cannot present an FP16 scRGB swap chain");
+                "The output cannot present the requested color space");
         }
         ThrowIfFailed(
-            swapChain_->SetColorSpace1(
-                DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709),
-            "Set FP16 scRGB swap-chain color space");
+            swapChain_->SetColorSpace1(colorSpace),
+            "Set swap-chain color space");
         frameIndex_ = swapChain_->GetCurrentBackBufferIndex();
 
         D3D12_DESCRIPTOR_HEAP_DESC rtvDescription{};
@@ -776,7 +778,7 @@ namespace bk::render
         pipeline.PrimitiveTopologyType =
             D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         pipeline.NumRenderTargets = 1;
-        pipeline.RTVFormats[0] = BackBufferFormat;
+        pipeline.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
         pipeline.SampleDesc = {1, 0};
         ThrowIfFailed(
             device_->CreateGraphicsPipelineState(
@@ -873,13 +875,6 @@ namespace bk::render
                 backBuffers_[frame].Get(), nullptr, handle);
             handle.ptr += rtvStride_;
         }
-        viewport_ = {
-            0.0f,
-            0.0f,
-            static_cast<float>(width_),
-            static_cast<float>(height_),
-            0.0f,
-            1.0f};
         scissorRect_ = {
             0,
             0,
@@ -905,7 +900,7 @@ namespace bk::render
         height_ = height;
         ThrowIfFailed(
             swapChain_->ResizeBuffers(
-                FrameCount, width_, height_, BackBufferFormat, swapFlags_),
+                FrameCount, width_, height_, backBufferFormat_, swapFlags_),
             "ResizeBuffers");
         frameIndex_ = swapChain_->GetCurrentBackBufferIndex();
         CreateViewTargets();
@@ -915,7 +910,7 @@ namespace bk::render
         const visualizer::TrailFrame* visualizerFrame)
     {
         const bool hdrActive =
-            displayLimits_ && displayLimits_->hdrActive;
+            !captureWindow_ && displayLimits_ && displayLimits_->hdrActive;
         const float targetMinNits = hdrActive
             ? displayLimits_->minNits
             : 0.0f;
@@ -1075,13 +1070,27 @@ namespace bk::render
     {
         RefreshDisplay();
         UpdateFrameData(visualizerFrame);
-        if(!output_) { output_=std::make_unique<HdrSceneOutput>();output_->Initialize(device_.Get()); }
-        output_->ResizeAfterGpu(width_,height_);
+        if(!output_)
+        {
+            output_=std::make_unique<HdrSceneOutput>();
+            output_->Initialize(device_.Get(),backBufferFormat_,captureWindow_);
+        }
+        auto viewWidth=width_;
+        auto viewHeight=height_;
+        if(captureWindow_)
+        {
+            const double aspect=scene::ScreenArcWidthMm/scene::ScreenHeightMm;
+            viewWidth=std::max(1u,static_cast<std::uint32_t>(
+                std::min(static_cast<double>(width_),height_*aspect)));
+            viewHeight=std::max(1u,static_cast<std::uint32_t>(
+                std::min(static_cast<double>(height_),width_/aspect)));
+        }
+        output_->ResizeAfterGpu(viewWidth,viewHeight);
 
         if (roomEye)
         {
             if (!room_) { room_=std::make_unique<BakedRoomScene>(); room_->Initialize(device_.Get()); }
-            room_->UpdateAfterGpu(frameIndex_,visualizerFrame,width_,height_,*roomEye,
+            room_->UpdateAfterGpu(frameIndex_,visualizerFrame,viewWidth,viewHeight,*roomEye,
                 trail,sweep,wallField,strokeView);
             trailVertexCount_=0;
         }
@@ -1107,7 +1116,9 @@ namespace bk::render
             D3D12_RESOURCE_STATE_PRESENT,
             D3D12_RESOURCE_STATE_RENDER_TARGET);
         drawList_->ResourceBarrier(1, &toRenderTarget);
-        drawList_->RSSetViewports(1, &viewport_);
+        const D3D12_VIEWPORT sceneViewport{0,0,
+            static_cast<float>(viewWidth),static_cast<float>(viewHeight),0,1};
+        drawList_->RSSetViewports(1, &sceneViewport);
         drawList_->RSSetScissorRects(1, &scissorRect_);
 
         auto rtv = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
@@ -1141,9 +1152,15 @@ namespace bk::render
         }
 
         const auto* outputConstants=reinterpret_cast<const FrameData*>(mappedFrameData_+frameIndex_*ConstantAlign);
+        const auto offsetX=(width_-viewWidth)/2;
+        const auto offsetY=(height_-viewHeight)/2;
+        auto outputViewport=sceneViewport;
+        outputViewport.TopLeftX=static_cast<float>(offsetX);
+        outputViewport.TopLeftY=static_cast<float>(offsetY);
+        drawList_->RSSetViewports(1,&outputViewport);
         output_->Resolve(drawList_.Get(),rtv,frameIndex_,
             outputConstants->targetBlackNits,
-            outputConstants->targetPeakNits);
+            outputConstants->targetPeakNits,offsetX,offsetY);
         const D3D12_RESOURCE_BARRIER toPresent = Transition(
             backBuffers_[frameIndex_].Get(),
             D3D12_RESOURCE_STATE_RENDER_TARGET,

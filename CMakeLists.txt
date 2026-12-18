@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(BackgroundKernel VERSION 0.1.0 LANGUAGES CXX)
+project(BackgroundKernel VERSION 0.2.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "BackgroundKernel targets Windows only.")
@@ -132,6 +132,22 @@ add_custom_command(TARGET AudioScene POST_BUILD
     VERBATIM
 )
 
+add_executable(AudioSceneWindow WIN32
+    src/app/HdrSceneMain.cpp
+    src/audio/AudioLoopback.cpp
+    src/render/HdrRoomRenderer.cpp
+    src/visualizer/AudioTrailMotion.cpp
+)
+target_include_directories(AudioSceneWindow PRIVATE src)
+target_compile_definitions(AudioSceneWindow PRIVATE
+    BK_WINDOW_APP BK_VISUALIZER NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE
+)
+target_compile_options(AudioSceneWindow PRIVATE /W4 /permissive- /EHsc)
+target_link_libraries(AudioSceneWindow PRIVATE
+    d3d12 dxgi d3dcompiler dxguid ole32 uuid user32 gdi32 comctl32
+)
+add_dependencies(AudioSceneWindow AudioScene)
+
 add_executable(KeypadControl WIN32
     src/app/KeypadMain.cpp
 )
@@ -145,7 +161,25 @@ target_compile_definitions(KeypadControl PRIVATE
 target_compile_options(KeypadControl PRIVATE /W4 /permissive- /EHsc)
 target_include_directories(KeypadControl PRIVATE src)
 target_link_libraries(KeypadControl PRIVATE user32 advapi32 gdi32 comctl32)
-foreach(app IN ITEMS RoomPreview AudioScene)
+
+add_executable(BakeRoomShaders src/app/BakeRoomShadersMain.cpp)
+target_compile_options(BakeRoomShaders PRIVATE /W4 /permissive- /EHsc)
+target_link_libraries(BakeRoomShaders PRIVATE d3dcompiler)
+set(room_shader_source "${CMAKE_CURRENT_SOURCE_DIR}/src/render/BakedRoomScene.hlsl")
+set(room_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>")
+set(room_shader_header "${room_shader_dir}/BakedRoomShaders.hpp")
+add_custom_command(
+    OUTPUT "${room_shader_header}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${room_shader_dir}"
+    COMMAND BakeRoomShaders "${room_shader_source}" "${room_shader_header}.tmp"
+    COMMAND ${CMAKE_COMMAND} -E rename "${room_shader_header}.tmp" "${room_shader_header}"
+    DEPENDS BakeRoomShaders "${room_shader_source}"
+    VERBATIM
+)
+add_custom_target(RoomShaders DEPENDS "${room_shader_header}")
+foreach(app IN ITEMS RoomPreview AudioScene AudioSceneWindow)
+    add_dependencies(${app} RoomShaders)
+    target_include_directories(${app} PRIVATE "${room_shader_dir}")
     target_link_libraries(${app} PRIVATE advapi32 ws2_32)
     target_sources(${app} PRIVATE src/render/BakedRoomScene.cpp src/render/HdrSceneOutput.cpp src/scene/BakedRoomLight.cpp src/tracking/OpenTrackPose.cpp)
 endforeach()
@@ -238,7 +272,9 @@ foreach(target IN ITEMS
     SceneKernel
     StrokeLab
     BakedRoomLight
+    BakeRoomShaders
     AudioScene
+    AudioSceneWindow
     KeypadControl
     DwmHookHost
     DwmHookModule
@@ -247,7 +283,7 @@ foreach(target IN ITEMS
     add_dependencies(${target} CommentCheck)
 endforeach()
 
-foreach(target IN ITEMS KeypadControl SceneKernel StrokeLab AudioScene)
+foreach(target IN ITEMS KeypadControl SceneKernel StrokeLab AudioScene AudioSceneWindow)
     target_sources(${target} PRIVATE src/app/AppVersion.rc)
 endforeach()
 
@@ -264,3 +300,14 @@ install(FILES
     Remove-Keypad.cmd
     DESTINATION .
     COMPONENT Runtime)
+
+install(TARGETS AudioSceneWindow RUNTIME DESTINATION . COMPONENT WindowApp)
+install(FILES "$<TARGET_FILE_DIR:AudioScene>/BakedRoomLight.bin"
+    DESTINATION . COMPONENT WindowApp)
+
+set(CPACK_GENERATOR ZIP)
+set(CPACK_PACKAGE_FILE_NAME "BackgroundKernel-Visualizer-${PROJECT_VERSION}-win64")
+set(CPACK_COMPONENTS_ALL WindowApp)
+set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
+set(CPACK_COMPONENTS_GROUPING ALL_COMPONENTS_IN_ONE)
+include(CPack)

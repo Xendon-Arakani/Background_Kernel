@@ -30,7 +30,8 @@ namespace bk::render
         HdrRoomRenderer(const HdrRoomRenderer&) = delete;
         HdrRoomRenderer& operator=(const HdrRoomRenderer&) = delete;
 
-        void Initialize(HWND window, std::uint32_t width, std::uint32_t height);
+        void Initialize(HWND window, std::uint32_t width, std::uint32_t height,
+            bool captureWindow=false);
         void Resize(std::uint32_t width, std::uint32_t height);
         void SetPaperWhiteNits(float nits);
         void SetPresentationSync(PresentationSync mode);
@@ -71,6 +72,8 @@ namespace bk::render
         std::uint32_t rtvStride_{};
         std::uint32_t swapFlags_{};
         bool canTear_{};
+        bool captureWindow_{};
+        DXGI_FORMAT backBufferFormat_{DXGI_FORMAT_R16G16B16A16_FLOAT};
         std::uint64_t fenceValue_{};
         HANDLE fenceEvent_{};
         DisplayLimits* displayLimits_{};
@@ -100,7 +103,6 @@ namespace bk::render
         std::array<std::size_t, FrameCount> trailCaps_{};
         D3D12_VERTEX_BUFFER_VIEW trailView_{};
         std::uint32_t trailVertexCount_{};
-        D3D12_VIEWPORT viewport_{};
         D3D12_RECT scissorRect_{};
         float paperWhiteNits_{static_cast<float>(hdr::BasePaperWhite)};
         UINT syncInterval_{};

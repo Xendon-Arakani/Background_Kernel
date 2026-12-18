@@ -17,12 +17,8 @@ namespace
     constexpr UINT KernelInput=WM_APP;
     constexpr UINT SceneInput=WM_APP+1;
     constexpr UINT SettingsInput=WM_APP+2;
-    constexpr UINT CenterInput=WM_APP+3;
     constexpr UINT StrokeInput=WM_APP+4;
     constexpr UINT OriginScroll=WM_APP+5;
-    constexpr DWORD KernelScan=0x49;
-    constexpr DWORD SceneScan=0x48;
-    constexpr DWORD SettingsScan=0x50;
     constexpr DWORD StrokeScan=0x47;
     class KeypadApp
     {
@@ -93,10 +89,6 @@ namespace
                         ScrollOrigin(bk::app::UnpackPointer(message.lParam),
                             static_cast<SHORT>(message.wParam));
                     }
-                    else if (message.message == CenterInput)
-                    {
-                        SignalScene(bk::tracking::HeadCenterEvent);
-                    }
                     else if (message.message == WM_QUIT)
                     {
                         running = false;
@@ -133,12 +125,6 @@ namespace
             const bool running=ready && WaitForSingleObject(ready,0)==WAIT_OBJECT_0;
             if(ready) CloseHandle(ready);
             return running;
-        }
-
-        static bool DesktopHovered() noexcept
-        {
-            POINT point{};
-            return GetCursorPos(&point) && bk::app::DesktopAt(point);
         }
 
         void ScrollOrigin(const POINT point,const SHORT wheel)
@@ -178,12 +164,12 @@ namespace
                 const bool extended=(key.flags&LLKHF_EXTENDED)!=0;
                 UINT action{};
                 bool* held{};
-                if(!extended && key.scanCode==KernelScan)
+                if(!extended && key.vkCode==VK_NUMPAD9)
                 {
                     action=KernelInput;
                     held=&active_->kernelHeld_;
                 }
-                else if(!extended && key.scanCode==SceneScan)
+                else if(!extended && key.vkCode==VK_NUMPAD8)
                 {
                     action=SceneInput;
                     held=&active_->sceneHeld_;
@@ -193,11 +179,10 @@ namespace
                     action=StrokeInput;
                     held=&active_->strokeHeld_;
                 }
-                else if(key.scanCode==SettingsScan)
+                else if(!extended && key.vkCode==VK_NUMPAD2)
                 {
-                    action=extended?CenterInput:SettingsInput;
-                    held=extended?&active_->centerHeld_:
-                        &active_->settingsHeld_;
+                    action=SettingsInput;
+                    held=&active_->settingsHeld_;
                 }
                 if(held)
                 {
@@ -211,13 +196,10 @@ namespace
                     }
                     else if(message==WM_KEYDOWN || message==WM_SYSKEYDOWN)
                     {
-                        if(!*held && !ModifierDown() &&
-                            ((action!=KernelInput && action!=SceneInput) ||
-                                DesktopHovered()))
+                        if(!*held && !ModifierDown())
                         {
-                            *held=true;
-                            PostThreadMessageW(
-                                active_->threadId_,action,0,0);
+                            *held=PostThreadMessageW(
+                                active_->threadId_,action,0,0)!=FALSE;
                         }
                         if(*held) return 1;
                     }
@@ -311,7 +293,7 @@ namespace
             if(mouseHook_) {UnhookWindowsHookEx(mouseHook_);mouseHook_=nullptr;}
             inputThreadId_=0;
             threadId_=0;
-            kernelHeld_=sceneHeld_=settingsHeld_=centerHeld_=false;
+            kernelHeld_=sceneHeld_=settingsHeld_=false;
             strokeHeld_=false;
         }
 
@@ -397,7 +379,7 @@ namespace
         inline static KeypadApp* active_{};
         DWORD threadId_{},inputThreadId_{};
         bool controlOwned_{};
-        bool kernelHeld_{},sceneHeld_{},settingsHeld_{},centerHeld_{};
+        bool kernelHeld_{},sceneHeld_{},settingsHeld_{};
         bool strokeHeld_{};
     };
 }

@@ -15,7 +15,8 @@ namespace bk::render
                 float BlackNits;
                 float PeakNits;
                 float ScRgbWhiteNits;
-                float Reserved;
+                uint SdrOutput;
+                uint2 SceneOffset;
             }
             Texture2D<float4> Scene:register(t0);
         )hlsl")+DisplayMath+R"hlsl(
@@ -23,7 +24,13 @@ namespace bk::render
                 return vertex==0?float4(-1,-1,0,1):vertex==1?float4(-1,3,0,1):float4(3,-1,0,1);
             }
             float4 PS(float4 position:SV_POSITION):SV_TARGET {
-                return float4(DisplayTransform(Scene.Load(int3((int2)position.xy,0)).rgb*80),1);
+                float3 color=DisplayTransform(
+                    Scene.Load(int3((int2)position.xy-(int2)SceneOffset,0)).rgb*80);
+                if(SdrOutput) {
+                    color=saturate(color);
+                    color=lerp(12.92*color,1.055*pow(color,1.0/2.4)-0.055,step(0.0031308,color));
+                }
+                return float4(color,1);
             }
         )hlsl";
         void Check(HRESULT value,const char* what) { if(FAILED(value)) throw std::runtime_error(std::string(what)+": "+std::to_string(value)); }
@@ -40,9 +47,10 @@ namespace bk::render
     }
     HdrSceneOutput::~HdrSceneOutput() { if(constants_&&mapped_) constants_->Unmap(0,nullptr); }
     void HdrSceneOutput::ValidateShaders() { Compile("VS","vs_5_1");Compile("PS","ps_5_1"); }
-    void HdrSceneOutput::Initialize(ID3D12Device* device)
+    void HdrSceneOutput::Initialize(ID3D12Device* device,DXGI_FORMAT format,bool sdr)
     {
         device_=device;
+        sdr_=sdr;
         D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;heap.NumDescriptors=1;
         Check(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&rtv_)),"Create linear-scene RTV heap");
         heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
@@ -57,7 +65,7 @@ namespace bk::render
         D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};pipeline.pRootSignature=root_.Get();pipeline.VS={vs->GetBufferPointer(),vs->GetBufferSize()};pipeline.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
         pipeline.BlendState.RenderTarget[0].RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;pipeline.SampleMask=UINT_MAX;
         pipeline.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;pipeline.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;pipeline.RasterizerState.DepthClipEnable=TRUE;
-        pipeline.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;pipeline.NumRenderTargets=1;pipeline.RTVFormats[0]=DXGI_FORMAT_R16G16B16A16_FLOAT;pipeline.SampleDesc.Count=1;
+        pipeline.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;pipeline.NumRenderTargets=1;pipeline.RTVFormats[0]=format;pipeline.SampleDesc.Count=1;
         Check(device->CreateGraphicsPipelineState(&pipeline,IID_PPV_ARGS(&pipeline_)),"Create shared output pipeline");
         D3D12_HEAP_PROPERTIES upload{};upload.Type=D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC buffer{};buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;buffer.Width=512;buffer.Height=1;buffer.DepthOrArraySize=buffer.MipLevels=1;buffer.SampleDesc.Count=1;buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -82,15 +90,16 @@ namespace bk::render
         const auto target=rtv_->GetCPUDescriptorHandleForHeapStart();const float black[]{0,0,0,1};
         commands->ClearRenderTargetView(target,black,0,nullptr);commands->OMSetRenderTargets(1,&target,FALSE,nullptr);
     }
-    void HdrSceneOutput::Resolve(ID3D12GraphicsCommandList* commands,D3D12_CPU_DESCRIPTOR_HANDLE destination,std::uint32_t slot,float blackNits,float peakNits)
+    void HdrSceneOutput::Resolve(ID3D12GraphicsCommandList* commands,D3D12_CPU_DESCRIPTOR_HANDLE destination,
+        std::uint32_t slot,float blackNits,float peakNits,std::uint32_t offsetX,std::uint32_t offsetY)
     {
         struct Constants
         {
-            float output[4]{};
+            float blackNits,peakNits,whiteNits;
+            std::uint32_t sdr,offsetX,offsetY;
         };
         static_assert(sizeof(Constants)<=256);
-        Constants constants{};
-        constants.output[0]=blackNits;constants.output[1]=peakNits;constants.output[2]=80.0f;
+        const Constants constants{blackNits,peakNits,80.0f,sdr_?1u:0u,offsetX,offsetY};
         std::memcpy(mapped_+slot*256,&constants,sizeof(constants));
         Transition(commands,scene_.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         commands->OMSetRenderTargets(1,&destination,FALSE,nullptr);commands->SetGraphicsRootSignature(root_.Get());commands->SetPipelineState(pipeline_.Get());
